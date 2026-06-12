@@ -159,7 +159,7 @@ Payload:
 ```json
 {
   "email": "mateuzao88@gmail.com",
-  "senha": "senha123"
+  "senha": "**********"
 }
 ```
 
@@ -275,7 +275,7 @@ Payload de criacao:
   "email": "mateuzao88@gmail.com",
   "telefone": "(11) 99387-2244",
   "perfil": "Administrador",
-  "senha": "senha123"
+  "senha": "**********"
 }
 ```
 
