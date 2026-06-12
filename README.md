@@ -133,6 +133,29 @@ Payload:
 
 Depois do cadastro, a API gera um codigo de validacao.
 
+### Auto cadastro de usuario comum
+
+Use esta rota para permitir que uma pessoa crie a propria conta com perfil
+`Usuário`, sem estar logada:
+
+```http
+POST /usuarios/cadastro
+```
+
+Payload:
+
+```json
+{
+  "nome": "Joyce Hosogui",
+  "email": "jhosogui@gmail.com",
+  "telefone": "11993872244",
+  "perfil": "Usuário",
+  "senha": "senha123"
+}
+```
+
+Essa rota nao permite criar `Administrador` nem `Professor`.
+
 ### 2. Validar cadastro
 
 ```http
@@ -210,6 +233,7 @@ X-User-Email: usuario@email.com
 | Metodo | Rota | Descricao |
 | --- | --- | --- |
 | POST | `/usuarios/bootstrap-admin` | Cria o primeiro administrador |
+| POST | `/usuarios/cadastro` | Auto cadastro publico de usuario comum |
 | POST | `/usuarios/login` | Autentica usuario |
 | POST | `/usuarios/validar-cadastro` | Valida cadastro por codigo |
 | POST | `/usuarios/reenviar-codigo-validacao` | Reenvia codigo de validacao |

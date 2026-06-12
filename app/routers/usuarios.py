@@ -333,6 +333,34 @@ def reenviar_codigo_validacao(payload: UsuarioReenvioCodigo) -> dict[str, str]:
     return {"message": generic_message}
 
 
+@router.post("/cadastro", response_model=UsuarioPublic, status_code=status.HTTP_201_CREATED)
+def cadastrar_usuario_publico(payload: UsuarioCreate) -> dict[str, Any]:
+    """Permite auto cadastro publico apenas para perfil Usuario."""
+
+    if payload.perfil != "Usu\u00e1rio":
+        raise HTTPException(
+            status_code=400,
+            detail="Auto cadastro permite apenas perfil Usuario.",
+        )
+
+    now = datetime.utcnow()
+    document, validation_code = _build_usuario_document(payload, now)
+
+    if collection.find_one({"email": document["email"]}):
+        raise HTTPException(status_code=400, detail="E-mail ja cadastrado.")
+
+    try:
+        result = collection.insert_one(document)
+    except DuplicateKeyError as exc:
+        raise HTTPException(status_code=400, detail="E-mail ja cadastrado.") from exc
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Erro ao salvar usuario.") from exc
+
+    created = collection.find_one({"_id": result.inserted_id})
+    _send_validation_code(document["email"], validation_code)
+    return _serialize_usuario(created)
+
+
 @router.get("", response_model=list[UsuarioPublic])
 def listar_usuarios(
     _current_user: dict[str, Any] = Depends(get_current_user),
