@@ -28,6 +28,8 @@ class UsuarioBase(BaseModel):
 class UsuarioCreate(UsuarioBase):
     """Payload para criação de usuário."""
 
+    senha: str = Field(..., min_length=6, max_length=128)
+
 
 class UsuarioUpdate(BaseModel):
     """Payload para atualização parcial de usuário."""
@@ -36,14 +38,44 @@ class UsuarioUpdate(BaseModel):
     email: EmailStr | None = None
     telefone: str | None = Field(default=None, max_length=30)
     perfil: PerfilUsuario | None = None
+    senha: str | None = Field(default=None, min_length=6, max_length=128)
 
 
 class UsuarioPublic(UsuarioBase):
     """Representação pública de um usuário persistido."""
 
     id: str
+    email_validado: bool = False
     criado_em: datetime | None = None
     atualizado_em: datetime | None = None
+
+
+class UsuarioLogin(BaseModel):
+    """Payload para login por e-mail e senha."""
+
+    email: EmailStr
+    senha: str = Field(..., min_length=6, max_length=128)
+
+
+class UsuarioValidacaoCadastro(BaseModel):
+    """Payload para confirmar cadastro com codigo enviado por e-mail."""
+
+    email: EmailStr
+    codigo: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class UsuarioReenvioCodigo(BaseModel):
+    """Payload para reenviar codigo de validacao."""
+
+    email: EmailStr
+
+
+class LoginResponse(BaseModel):
+    """Resposta emitida apos login bem-sucedido."""
+
+    access_token: str
+    token_type: str = "bearer"
+    usuario: UsuarioPublic
 
 
 class AvisoBase(BaseModel):

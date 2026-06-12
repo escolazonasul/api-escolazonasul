@@ -1,6 +1,7 @@
-"""Rotas CRUD para gerenciamento de usuários."""
+"""Rotas CRUD, login e validacao de usuarios."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
+import secrets
 from typing import Any
 
 from bson import ObjectId
@@ -8,26 +9,57 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from app.core.security import get_current_user
+from app.core.config import settings
+from app.core.email import send_email
+from app.core.security import (
+    create_access_token,
+    get_current_user,
+    hash_password,
+    verify_password,
+)
 from app.database.mongo import (
     get_collection,
     is_valid_object_id,
     serialize_mongo_document,
-    serialize_mongo_documents,
     to_object_id,
 )
-from app.models.schemas import MessageResponse, UsuarioCreate, UsuarioPublic, UsuarioUpdate
+from app.models.schemas import (
+    LoginResponse,
+    MessageResponse,
+    UsuarioCreate,
+    UsuarioLogin,
+    UsuarioPublic,
+    UsuarioReenvioCodigo,
+    UsuarioUpdate,
+    UsuarioValidacaoCadastro,
+)
 
 
-router = APIRouter(prefix="/usuarios", tags=["Usuários"])
+router = APIRouter(prefix="/usuarios", tags=["Usu\u00e1rios"])
 collection = get_collection("usuarios")
+
+SENSITIVE_USER_FIELDS = {
+    "senha",
+    "senha_hash",
+    "codigo_validacao_hash",
+    "codigo_validacao_criado_em",
+    "codigo_validacao_expira_em",
+    "codigo_validacao_tentativas",
+}
+VALIDATION_CODE_ATTEMPT_LIMIT = 5
+
+
+def _normalize_email(email: Any) -> str:
+    """Normaliza e-mails para comparacao e persistencia."""
+
+    return str(email).strip().lower()
 
 
 def _normalize_usuario_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Normaliza campos de usuário antes de persistir."""
+    """Normaliza campos de usuario antes de persistir."""
 
     if "email" in payload and payload["email"] is not None:
-        payload["email"] = str(payload["email"]).strip().lower()
+        payload["email"] = _normalize_email(payload["email"])
 
     if "nome" in payload and payload["nome"] is not None:
         payload["nome"] = payload["nome"].strip()
@@ -38,18 +70,91 @@ def _normalize_usuario_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _serialize_usuario(document: dict[str, Any] | None) -> dict[str, Any]:
+    """Serializa usuario removendo campos internos de autenticacao."""
+
+    serialized = serialize_mongo_document(document) or {}
+
+    for field in SENSITIVE_USER_FIELDS:
+        serialized.pop(field, None)
+
+    serialized.setdefault("email_validado", False)
+    return serialized
+
+
+def _serialize_usuarios(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Serializa uma lista de usuarios sem dados sensiveis."""
+
+    return [_serialize_usuario(document) for document in documents if document]
+
+
 def _get_usuario_or_404(usuario_id: str) -> dict[str, Any]:
-    """Busca um usuário pelo ID ou retorna erro HTTP adequado."""
+    """Busca um usuario pelo ID ou retorna erro HTTP adequado."""
 
     if not is_valid_object_id(usuario_id):
-        raise HTTPException(status_code=400, detail="ID de usuário inválido.")
+        raise HTTPException(status_code=400, detail="ID de usuario invalido.")
 
     usuario = collection.find_one({"_id": to_object_id(usuario_id)})
 
     if not usuario:
-        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+        raise HTTPException(status_code=404, detail="Usuario nao encontrado.")
 
     return usuario
+
+
+def _generate_validation_code() -> str:
+    """Gera codigo numerico de 6 digitos para confirmar cadastro."""
+
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def _validation_code_fields(code: str, now: datetime) -> dict[str, Any]:
+    """Monta os campos persistidos para validacao de cadastro."""
+
+    return {
+        "codigo_validacao_hash": hash_password(code),
+        "codigo_validacao_criado_em": now,
+        "codigo_validacao_expira_em": now
+        + timedelta(minutes=settings.validation_code_expire_minutes),
+        "codigo_validacao_tentativas": 0,
+    }
+
+
+def _build_usuario_document(payload: UsuarioCreate, now: datetime) -> tuple[dict[str, Any], str]:
+    """Cria documento de usuario com senha hasheada e codigo de validacao."""
+
+    document = _normalize_usuario_payload(payload.model_dump())
+    password = document.pop("senha")
+    validation_code = _generate_validation_code()
+
+    document.update(
+        {
+            "senha_hash": hash_password(password),
+            "email_validado": False,
+            "criado_em": now,
+            "atualizado_em": now,
+        }
+    )
+    document.update(_validation_code_fields(validation_code, now))
+
+    return document, validation_code
+
+
+def _send_validation_code(email: str, code: str) -> None:
+    """Envia codigo de validacao por e-mail ou loga em desenvolvimento."""
+
+    subject = "Codigo de validacao do cadastro"
+    body = (
+        "Ola!\n\n"
+        "Use o codigo abaixo para validar seu cadastro:\n\n"
+        f"{code}\n\n"
+        f"Este codigo expira em {settings.validation_code_expire_minutes} minutos."
+    )
+
+    try:
+        send_email(email, subject, body)
+    except Exception as exc:  # noqa: BLE001 - e-mail nao deve desfazer cadastro salvo.
+        print(f"[email-error] Falha ao enviar codigo para {email}: {exc}")
 
 
 @router.post(
@@ -61,45 +166,181 @@ def bootstrap_admin(payload: UsuarioCreate) -> dict[str, Any]:
     """
     Cria o primeiro administrador do MVP.
 
-    Esta rota só funciona enquanto a coleção `usuarios` estiver vazia. Depois disso,
-    novos cadastros devem ser feitos por usuário com perfil Administrador ou Professor.
+    Esta rota so funciona enquanto a colecao `usuarios` estiver vazia. Depois disso,
+    novos cadastros devem ser feitos por usuario com perfil Administrador ou Professor.
     """
 
     if collection.count_documents({}) > 0:
         raise HTTPException(
             status_code=400,
-            detail="Bootstrap indisponível: já existe usuário cadastrado.",
+            detail="Bootstrap indisponivel: ja existe usuario cadastrado.",
         )
 
     if payload.perfil != "Administrador":
         raise HTTPException(
             status_code=400,
-            detail="O primeiro usuário precisa ter perfil Administrador.",
+            detail="O primeiro usuario precisa ter perfil Administrador.",
         )
 
     now = datetime.utcnow()
-    document = _normalize_usuario_payload(payload.model_dump())
-    document.update({"criado_em": now, "atualizado_em": now})
+    document, validation_code = _build_usuario_document(payload, now)
 
     try:
         result = collection.insert_one(document)
     except DuplicateKeyError as exc:
-        raise HTTPException(status_code=400, detail="E-mail já cadastrado.") from exc
+        raise HTTPException(status_code=400, detail="E-mail ja cadastrado.") from exc
     except PyMongoError as exc:
-        raise HTTPException(status_code=503, detail="Erro ao salvar usuário.") from exc
+        raise HTTPException(status_code=503, detail="Erro ao salvar usuario.") from exc
 
     created = collection.find_one({"_id": result.inserted_id})
-    return serialize_mongo_document(created)
+    _send_validation_code(document["email"], validation_code)
+    return _serialize_usuario(created)
+
+
+@router.post("/login", response_model=LoginResponse)
+def login(payload: UsuarioLogin) -> dict[str, Any]:
+    """Autentica usuario por e-mail e senha."""
+
+    email = _normalize_email(payload.email)
+
+    try:
+        usuario = collection.find_one({"email": email})
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Erro ao consultar usuario.",
+        ) from exc
+
+    if not usuario or not verify_password(payload.senha, usuario.get("senha_hash")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="E-mail ou senha invalidos.",
+        )
+
+    if not usuario.get("email_validado", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cadastro ainda nao validado. Informe o codigo enviado por e-mail.",
+        )
+
+    return {
+        "access_token": create_access_token(usuario["email"]),
+        "token_type": "bearer",
+        "usuario": _serialize_usuario(usuario),
+    }
+
+
+@router.post("/validar-cadastro", response_model=UsuarioPublic)
+def validar_cadastro(payload: UsuarioValidacaoCadastro) -> dict[str, Any]:
+    """Confirma o cadastro usando o codigo enviado por e-mail."""
+
+    email = _normalize_email(payload.email)
+    now = datetime.utcnow()
+
+    try:
+        usuario = collection.find_one({"email": email})
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Erro ao consultar usuario.",
+        ) from exc
+
+    if not usuario:
+        raise HTTPException(status_code=404, detail="Usuario nao encontrado.")
+
+    if usuario.get("email_validado", False):
+        return _serialize_usuario(usuario)
+
+    expires_at = usuario.get("codigo_validacao_expira_em")
+    if not isinstance(expires_at, datetime) or expires_at < now:
+        raise HTTPException(
+            status_code=400,
+            detail="Codigo expirado. Solicite um novo codigo.",
+        )
+
+    attempts = int(usuario.get("codigo_validacao_tentativas", 0))
+    if attempts >= VALIDATION_CODE_ATTEMPT_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail="Limite de tentativas atingido. Solicite um novo codigo.",
+        )
+
+    if not verify_password(payload.codigo, usuario.get("codigo_validacao_hash")):
+        collection.update_one(
+            {"_id": usuario["_id"]},
+            {
+                "$inc": {"codigo_validacao_tentativas": 1},
+                "$set": {"atualizado_em": now},
+            },
+        )
+        raise HTTPException(status_code=400, detail="Codigo invalido.")
+
+    try:
+        updated = collection.find_one_and_update(
+            {"_id": usuario["_id"]},
+            {
+                "$set": {
+                    "email_validado": True,
+                    "atualizado_em": now,
+                },
+                "$unset": {
+                    "codigo_validacao_hash": "",
+                    "codigo_validacao_criado_em": "",
+                    "codigo_validacao_expira_em": "",
+                    "codigo_validacao_tentativas": "",
+                },
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Erro ao validar cadastro.") from exc
+
+    return _serialize_usuario(updated)
+
+
+@router.post("/reenviar-codigo-validacao", response_model=MessageResponse)
+def reenviar_codigo_validacao(payload: UsuarioReenvioCodigo) -> dict[str, str]:
+    """Gera e envia um novo codigo de validacao."""
+
+    email = _normalize_email(payload.email)
+    now = datetime.utcnow()
+
+    try:
+        usuario = collection.find_one({"email": email})
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Erro ao consultar usuario.",
+        ) from exc
+
+    generic_message = "Se o e-mail estiver cadastrado, um novo codigo foi enviado."
+    if not usuario:
+        return {"message": generic_message}
+
+    if usuario.get("email_validado", False):
+        return {"message": "Cadastro ja validado."}
+
+    validation_code = _generate_validation_code()
+    update_fields = _validation_code_fields(validation_code, now)
+    update_fields["atualizado_em"] = now
+
+    try:
+        collection.update_one({"_id": usuario["_id"]}, {"$set": update_fields})
+    except PyMongoError as exc:
+        raise HTTPException(status_code=503, detail="Erro ao gerar novo codigo.") from exc
+
+    _send_validation_code(email, validation_code)
+    return {"message": generic_message}
 
 
 @router.get("", response_model=list[UsuarioPublic])
 def listar_usuarios(
     _current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    """Lista usuários cadastrados, ordenados por nome."""
+    """Lista usuarios cadastrados, ordenados por nome."""
 
     usuarios = list(collection.find().sort("nome", 1))
-    return serialize_mongo_documents(usuarios)
+    return _serialize_usuarios(usuarios)
 
 
 @router.get("/{usuario_id}", response_model=UsuarioPublic)
@@ -107,9 +348,9 @@ def buscar_usuario(
     usuario_id: str,
     _current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Busca um usuário pelo identificador do MongoDB."""
+    """Busca um usuario pelo identificador do MongoDB."""
 
-    return serialize_mongo_document(_get_usuario_or_404(usuario_id))
+    return _serialize_usuario(_get_usuario_or_404(usuario_id))
 
 
 @router.post("", response_model=UsuarioPublic, status_code=status.HTTP_201_CREATED)
@@ -117,24 +358,24 @@ def criar_usuario(
     payload: UsuarioCreate,
     _current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Cria um usuário com e-mail único."""
+    """Cria um usuario com e-mail unico e envia codigo de validacao."""
 
     now = datetime.utcnow()
-    document = _normalize_usuario_payload(payload.model_dump())
-    document.update({"criado_em": now, "atualizado_em": now})
+    document, validation_code = _build_usuario_document(payload, now)
 
     if collection.find_one({"email": document["email"]}):
-        raise HTTPException(status_code=400, detail="E-mail já cadastrado.")
+        raise HTTPException(status_code=400, detail="E-mail ja cadastrado.")
 
     try:
         result = collection.insert_one(document)
     except DuplicateKeyError as exc:
-        raise HTTPException(status_code=400, detail="E-mail já cadastrado.") from exc
+        raise HTTPException(status_code=400, detail="E-mail ja cadastrado.") from exc
     except PyMongoError as exc:
-        raise HTTPException(status_code=503, detail="Erro ao salvar usuário.") from exc
+        raise HTTPException(status_code=503, detail="Erro ao salvar usuario.") from exc
 
     created = collection.find_one({"_id": result.inserted_id})
-    return serialize_mongo_document(created)
+    _send_validation_code(document["email"], validation_code)
+    return _serialize_usuario(created)
 
 
 @router.put("/{usuario_id}", response_model=UsuarioPublic)
@@ -143,24 +384,28 @@ def atualizar_usuario(
     payload: UsuarioUpdate,
     _current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Atualiza parcialmente os dados de um usuário."""
+    """Atualiza parcialmente os dados de um usuario."""
 
     if not is_valid_object_id(usuario_id):
-        raise HTTPException(status_code=400, detail="ID de usuário inválido.")
+        raise HTTPException(status_code=400, detail="ID de usuario invalido.")
 
     update_data = _normalize_usuario_payload(
         payload.model_dump(exclude_unset=True, exclude_none=True)
     )
 
     if not update_data:
-        raise HTTPException(status_code=400, detail="Nenhum campo enviado para atualização.")
+        raise HTTPException(status_code=400, detail="Nenhum campo enviado para atualizacao.")
 
     if "email" in update_data:
         existing = collection.find_one(
             {"email": update_data["email"], "_id": {"$ne": ObjectId(usuario_id)}}
         )
         if existing:
-            raise HTTPException(status_code=400, detail="E-mail já cadastrado.")
+            raise HTTPException(status_code=400, detail="E-mail ja cadastrado.")
+
+    password = update_data.pop("senha", None)
+    if password:
+        update_data["senha_hash"] = hash_password(password)
 
     update_data["atualizado_em"] = datetime.utcnow()
 
@@ -171,14 +416,14 @@ def atualizar_usuario(
             return_document=ReturnDocument.AFTER,
         )
     except DuplicateKeyError as exc:
-        raise HTTPException(status_code=400, detail="E-mail já cadastrado.") from exc
+        raise HTTPException(status_code=400, detail="E-mail ja cadastrado.") from exc
     except PyMongoError as exc:
-        raise HTTPException(status_code=503, detail="Erro ao atualizar usuário.") from exc
+        raise HTTPException(status_code=503, detail="Erro ao atualizar usuario.") from exc
 
     if not updated:
-        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+        raise HTTPException(status_code=404, detail="Usuario nao encontrado.")
 
-    return serialize_mongo_document(updated)
+    return _serialize_usuario(updated)
 
 
 @router.delete("/{usuario_id}", response_model=MessageResponse)
@@ -186,17 +431,17 @@ def deletar_usuario(
     usuario_id: str,
     _current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, str]:
-    """Remove um usuário pelo identificador."""
+    """Remove um usuario pelo identificador."""
 
     if not is_valid_object_id(usuario_id):
-        raise HTTPException(status_code=400, detail="ID de usuário inválido.")
+        raise HTTPException(status_code=400, detail="ID de usuario invalido.")
 
     try:
         result = collection.delete_one({"_id": to_object_id(usuario_id)})
     except PyMongoError as exc:
-        raise HTTPException(status_code=503, detail="Erro ao remover usuário.") from exc
+        raise HTTPException(status_code=503, detail="Erro ao remover usuario.") from exc
 
     if result.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+        raise HTTPException(status_code=404, detail="Usuario nao encontrado.")
 
-    return {"message": "Usuário removido com sucesso."}
+    return {"message": "Usuario removido com sucesso."}
