@@ -343,7 +343,7 @@ Testar conexao com o banco:
 .\venv\Scripts\python.exe -m scripts.teste_banco
 ```
 
-## Boas praticas
+## Boas praticas aplicadas
 
 - Nunca salve senha pura no banco.
 - Use uma `AUTH_SECRET_KEY` forte em producao.
