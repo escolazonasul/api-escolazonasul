@@ -70,6 +70,20 @@ class UsuarioReenvioCodigo(BaseModel):
     email: EmailStr
 
 
+class UsuarioEsqueciSenha(BaseModel):
+    """Payload para solicitar codigo de redefinicao de senha."""
+
+    email: EmailStr
+
+
+class UsuarioRedefinirSenha(BaseModel):
+    """Payload para alterar senha usando codigo de redefinicao."""
+
+    email: EmailStr
+    codigo: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    nova_senha: str = Field(..., min_length=6, max_length=128)
+
+
 class LoginResponse(BaseModel):
     """Resposta emitida apos login bem-sucedido."""
 

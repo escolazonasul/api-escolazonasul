@@ -19,6 +19,7 @@ galeria.
 - Hash seguro de senha antes de salvar no banco
 - Validacao de cadastro por codigo de 6 digitos enviado por e-mail
 - Login com e-mail e senha
+- Recuperacao de senha por codigo temporario
 - Token Bearer para proteger rotas
 - Compatibilidade temporaria com o header antigo `X-User-Email`
 - CRUD de usuarios, avisos, eventos e galeria
@@ -91,8 +92,8 @@ SMTP_USE_TLS=true
 EMAIL_FROM=nao-responda@seudominio.com
 ```
 
-Se o SMTP nao estiver configurado, o codigo de validacao sera exibido no console
-do backend com o prefixo `[email-dev]`. Isso ajuda no desenvolvimento local.
+Os codigos temporarios tambem aparecem no console/log do backend com o prefixo
+`[codigo-suporte]`. Isso permite suporte administrativo quando o SMTP falhar.
 
 ## Executando a API
 
@@ -205,7 +206,39 @@ Resposta:
 }
 ```
 
-### 4. Usar o token nas rotas protegidas
+### 4. Esqueceu a senha
+
+Solicite um codigo temporario:
+
+```http
+POST /usuarios/esqueci-senha
+```
+
+Payload:
+
+```json
+{
+  "email": "mateuzao88@gmail.com"
+}
+```
+
+Depois confirme o codigo e envie a nova senha:
+
+```http
+POST /usuarios/redefinir-senha
+```
+
+Payload:
+
+```json
+{
+  "email": "mateuzao88@gmail.com",
+  "codigo": "123456",
+  "nova_senha": "novaSenha123"
+}
+```
+
+### 5. Usar o token nas rotas protegidas
 
 Envie o token recebido no login:
 
@@ -237,6 +270,8 @@ X-User-Email: usuario@email.com
 | POST | `/usuarios/login` | Autentica usuario |
 | POST | `/usuarios/validar-cadastro` | Valida cadastro por codigo |
 | POST | `/usuarios/reenviar-codigo-validacao` | Reenvia codigo de validacao |
+| POST | `/usuarios/esqueci-senha` | Envia codigo para redefinir senha |
+| POST | `/usuarios/redefinir-senha` | Altera senha usando codigo temporario |
 | GET | `/usuarios` | Lista usuarios |
 | GET | `/usuarios/{usuario_id}` | Busca usuario por ID |
 | POST | `/usuarios` | Cria usuario |

@@ -27,8 +27,10 @@ from app.models.schemas import (
     LoginResponse,
     MessageResponse,
     UsuarioCreate,
+    UsuarioEsqueciSenha,
     UsuarioLogin,
     UsuarioPublic,
+    UsuarioRedefinirSenha,
     UsuarioReenvioCodigo,
     UsuarioUpdate,
     UsuarioValidacaoCadastro,
@@ -45,8 +47,13 @@ SENSITIVE_USER_FIELDS = {
     "codigo_validacao_criado_em",
     "codigo_validacao_expira_em",
     "codigo_validacao_tentativas",
+    "redefinicao_senha_hash",
+    "redefinicao_senha_criado_em",
+    "redefinicao_senha_expira_em",
+    "redefinicao_senha_tentativas",
 }
 VALIDATION_CODE_ATTEMPT_LIMIT = 5
+PASSWORD_RESET_ATTEMPT_LIMIT = 5
 
 
 def _normalize_email(email: Any) -> str:
@@ -120,6 +127,18 @@ def _validation_code_fields(code: str, now: datetime) -> dict[str, Any]:
     }
 
 
+def _password_reset_code_fields(code: str, now: datetime) -> dict[str, Any]:
+    """Monta os campos persistidos para redefinicao de senha."""
+
+    return {
+        "redefinicao_senha_hash": hash_password(code),
+        "redefinicao_senha_criado_em": now,
+        "redefinicao_senha_expira_em": now
+        + timedelta(minutes=settings.validation_code_expire_minutes),
+        "redefinicao_senha_tentativas": 0,
+    }
+
+
 def _build_usuario_document(payload: UsuarioCreate, now: datetime) -> tuple[dict[str, Any], str]:
     """Cria documento de usuario com senha hasheada e codigo de validacao."""
 
@@ -140,8 +159,20 @@ def _build_usuario_document(payload: UsuarioCreate, now: datetime) -> tuple[dict
     return document, validation_code
 
 
+def _log_support_code(kind: str, email: str, code: str) -> None:
+    """Registra codigo temporario para suporte administrativo."""
+
+    print(
+        "[codigo-suporte] "
+        f"tipo={kind} email={email} codigo={code} "
+        f"expira_em_minutos={settings.validation_code_expire_minutes}"
+    )
+
+
 def _send_validation_code(email: str, code: str) -> None:
     """Envia codigo de validacao por e-mail ou loga em desenvolvimento."""
+
+    _log_support_code("validacao-cadastro", email, code)
 
     subject = "Codigo de validacao do cadastro"
     body = (
@@ -155,6 +186,25 @@ def _send_validation_code(email: str, code: str) -> None:
         send_email(email, subject, body)
     except Exception as exc:  # noqa: BLE001 - e-mail nao deve desfazer cadastro salvo.
         print(f"[email-error] Falha ao enviar codigo para {email}: {exc}")
+
+
+def _send_password_reset_code(email: str, code: str) -> None:
+    """Envia codigo para redefinicao de senha ou registra falha."""
+
+    _log_support_code("redefinicao-senha", email, code)
+
+    subject = "Codigo para redefinir sua senha"
+    body = (
+        "Ola!\n\n"
+        "Use o codigo abaixo para redefinir sua senha:\n\n"
+        f"{code}\n\n"
+        f"Este codigo expira em {settings.validation_code_expire_minutes} minutos."
+    )
+
+    try:
+        send_email(email, subject, body)
+    except Exception as exc:  # noqa: BLE001 - e-mail nao deve impedir o fluxo.
+        print(f"[email-error] Falha ao enviar redefinicao para {email}: {exc}")
 
 
 @router.post(
@@ -228,6 +278,109 @@ def login(payload: UsuarioLogin) -> dict[str, Any]:
         "token_type": "bearer",
         "usuario": _serialize_usuario(usuario),
     }
+
+
+@router.post("/esqueci-senha", response_model=MessageResponse)
+def solicitar_redefinicao_senha(payload: UsuarioEsqueciSenha) -> dict[str, str]:
+    """Gera codigo temporario para redefinicao de senha."""
+
+    email = _normalize_email(payload.email)
+    now = datetime.utcnow()
+    generic_message = "Se o e-mail estiver cadastrado, um codigo de redefinicao foi enviado."
+
+    try:
+        usuario = collection.find_one({"email": email})
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Erro ao consultar usuario.",
+        ) from exc
+
+    if not usuario:
+        return {"message": generic_message}
+
+    reset_code = _generate_validation_code()
+    update_fields = _password_reset_code_fields(reset_code, now)
+    update_fields["atualizado_em"] = now
+
+    try:
+        collection.update_one({"_id": usuario["_id"]}, {"$set": update_fields})
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Erro ao gerar codigo de redefinicao.",
+        ) from exc
+
+    _send_password_reset_code(email, reset_code)
+    return {"message": generic_message}
+
+
+@router.post("/redefinir-senha", response_model=MessageResponse)
+def redefinir_senha(payload: UsuarioRedefinirSenha) -> dict[str, str]:
+    """Altera senha usando codigo temporario enviado por e-mail."""
+
+    email = _normalize_email(payload.email)
+    now = datetime.utcnow()
+
+    try:
+        usuario = collection.find_one({"email": email})
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Erro ao consultar usuario.",
+        ) from exc
+
+    if not usuario:
+        raise HTTPException(status_code=400, detail="Codigo invalido ou expirado.")
+
+    expires_at = usuario.get("redefinicao_senha_expira_em")
+    if not isinstance(expires_at, datetime) or expires_at < now:
+        raise HTTPException(
+            status_code=400,
+            detail="Codigo expirado. Solicite um novo codigo.",
+        )
+
+    attempts = int(usuario.get("redefinicao_senha_tentativas", 0))
+    if attempts >= PASSWORD_RESET_ATTEMPT_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail="Limite de tentativas atingido. Solicite um novo codigo.",
+        )
+
+    if not verify_password(payload.codigo, usuario.get("redefinicao_senha_hash")):
+        collection.update_one(
+            {"_id": usuario["_id"]},
+            {
+                "$inc": {"redefinicao_senha_tentativas": 1},
+                "$set": {"atualizado_em": now},
+            },
+        )
+        raise HTTPException(status_code=400, detail="Codigo invalido.")
+
+    try:
+        collection.update_one(
+            {"_id": usuario["_id"]},
+            {
+                "$set": {
+                    "senha_hash": hash_password(payload.nova_senha),
+                    "email_validado": True,
+                    "atualizado_em": now,
+                },
+                "$unset": {
+                    "redefinicao_senha_hash": "",
+                    "redefinicao_senha_criado_em": "",
+                    "redefinicao_senha_expira_em": "",
+                    "redefinicao_senha_tentativas": "",
+                },
+            },
+        )
+    except PyMongoError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Erro ao redefinir senha.",
+        ) from exc
+
+    return {"message": "Senha alterada com sucesso."}
 
 
 @router.post("/validar-cadastro", response_model=UsuarioPublic)
