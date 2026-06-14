@@ -84,16 +84,29 @@ AUTH_SECRET_KEY=troque-por-uma-chave-grande-e-secreta
 ACCESS_TOKEN_EXPIRE_MINUTES=60
 VALIDATION_CODE_EXPIRE_MINUTES=15
 
+EMAIL_PROVIDER=smtp
+EMAIL_FROM=nao-responda@seudominio.com
+EMAIL_FROM_NAME=Escola Zona Sul
+BREVO_API_KEY=
+
 SMTP_HOST=smtp.seudominio.com
 SMTP_PORT=587
 SMTP_USERNAME=usuario-smtp
 SMTP_PASSWORD=senha-smtp
 SMTP_USE_TLS=true
-EMAIL_FROM=nao-responda@seudominio.com
 ```
 
 Os codigos temporarios tambem aparecem no console/log do backend com o prefixo
 `[codigo-suporte]`. Isso permite suporte administrativo quando o SMTP falhar.
+
+Em producao no Render, prefira envio via API HTTPS da Brevo:
+
+```env
+EMAIL_PROVIDER=brevo
+BREVO_API_KEY=sua-chave-api-da-brevo
+EMAIL_FROM=brothersbrawlsgames@gmail.com
+EMAIL_FROM_NAME=escolazonasul
+```
 
 ## Executando a API
 

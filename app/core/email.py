@@ -1,13 +1,66 @@
 """Envio de e-mails transacionais simples."""
 
 from email.message import EmailMessage
+import json
 import smtplib
 import ssl
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from app.core.config import settings
 
 
-def send_email(to_email: str, subject: str, body: str) -> bool:
+BREVO_SEND_EMAIL_URL = "https://api.brevo.com/v3/smtp/email"
+
+
+def _log_email_dev(to_email: str, subject: str, body: str) -> None:
+    print(
+        "[email-dev] Provedor de e-mail nao configurado. "
+        f"Para: {to_email} | Assunto: {subject} | Corpo: {body}"
+    )
+
+
+def _send_email_brevo(to_email: str, subject: str, body: str) -> bool:
+    """Envia e-mail pela API HTTPS da Brevo."""
+
+    if not settings.brevo_api_key or not settings.email_from:
+        _log_email_dev(to_email, subject, body)
+        return False
+
+    payload = {
+        "sender": {
+            "name": settings.email_from_name,
+            "email": settings.email_from,
+        },
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "textContent": body,
+    }
+
+    request = Request(
+        BREVO_SEND_EMAIL_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "accept": "application/json",
+            "api-key": settings.brevo_api_key,
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urlopen(request, timeout=10) as response:
+            return 200 <= response.status < 300
+    except HTTPError as exc:
+        error_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"Brevo retornou HTTP {exc.code}: {error_body}"
+        ) from exc
+    except URLError as exc:
+        raise RuntimeError(f"Falha de rede ao chamar Brevo: {exc.reason}") from exc
+
+
+def _send_email_smtp(to_email: str, subject: str, body: str) -> bool:
     """
     Envia um e-mail via SMTP.
 
@@ -16,10 +69,7 @@ def send_email(to_email: str, subject: str, body: str) -> bool:
     """
 
     if not settings.smtp_host or not settings.email_from:
-        print(
-            "[email-dev] SMTP nao configurado. "
-            f"Para: {to_email} | Assunto: {subject} | Corpo: {body}"
-        )
+        _log_email_dev(to_email, subject, body)
         return False
 
     message = EmailMessage()
@@ -38,3 +88,12 @@ def send_email(to_email: str, subject: str, body: str) -> bool:
         smtp.send_message(message)
 
     return True
+
+
+def send_email(to_email: str, subject: str, body: str) -> bool:
+    """Envia e-mail usando o provedor configurado."""
+
+    if settings.email_provider == "brevo":
+        return _send_email_brevo(to_email, subject, body)
+
+    return _send_email_smtp(to_email, subject, body)

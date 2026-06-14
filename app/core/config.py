@@ -22,12 +22,15 @@ class Settings:
     app_version: str = "0.1.0"
     auth_secret_key: str = "dev-secret-change-me"
     access_token_expire_minutes: int = 60
+    email_provider: str = "smtp"
+    email_from: str = ""
+    email_from_name: str = "Escola Zona Sul"
+    brevo_api_key: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_use_tls: bool = True
-    email_from: str = ""
     validation_code_expire_minutes: int = 15
 
 
@@ -65,12 +68,16 @@ def get_settings() -> Settings:
         auth_secret_key=getenv("AUTH_SECRET_KEY", "dev-secret-change-me").strip()
         or "dev-secret-change-me",
         access_token_expire_minutes=_getenv_int("ACCESS_TOKEN_EXPIRE_MINUTES", 60),
+        email_provider=getenv("EMAIL_PROVIDER", "smtp").strip().lower() or "smtp",
+        email_from=getenv("EMAIL_FROM", "").strip(),
+        email_from_name=getenv("EMAIL_FROM_NAME", "Escola Zona Sul").strip()
+        or "Escola Zona Sul",
+        brevo_api_key=getenv("BREVO_API_KEY", "").strip(),
         smtp_host=getenv("SMTP_HOST", "").strip(),
         smtp_port=_getenv_int("SMTP_PORT", 587),
         smtp_username=getenv("SMTP_USERNAME", "").strip(),
         smtp_password=getenv("SMTP_PASSWORD", "").strip(),
         smtp_use_tls=_getenv_bool("SMTP_USE_TLS", True),
-        email_from=getenv("EMAIL_FROM", "").strip(),
         validation_code_expire_minutes=_getenv_int(
             "VALIDATION_CODE_EXPIRE_MINUTES",
             15,
