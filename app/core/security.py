@@ -146,19 +146,16 @@ def _email_from_authorization(authorization: str | None) -> str | None:
         ) from exc
 
 
-def get_current_user(
-    request: Request,
+def get_authenticated_user(
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     x_user_email: Annotated[str | None, Header(alias="X-User-Email")] = None,
 ) -> dict[str, Any]:
     """
-    Autentica por Bearer token e mantem compatibilidade com X-User-Email.
+    Autentica por Bearer token ou X-User-Email sem aplicar regra de escrita.
 
     MVP local legado:
     - O cliente pode enviar `X-User-Email`.
     - A API busca o usuario na colecao `usuarios`.
-    - Perfil "Usuario" pode executar apenas GET.
-    - Perfis "Administrador" e "Professor" podem executar GET, POST, PUT e DELETE.
     """
 
     email = _email_from_authorization(authorization)
@@ -186,7 +183,31 @@ def get_current_user(
             detail="Usuario nao encontrado para a autenticacao informada.",
         )
 
-    serialized_user = serialize_mongo_document(user)
+    return serialize_mongo_document(user)
+
+
+def get_current_user(
+    request: Request,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_email: Annotated[str | None, Header(alias="X-User-Email")] = None,
+) -> dict[str, Any]:
+    """
+    Autentica o usuario e aplica RBAC basico para rotas protegidas.
+
+    Perfil "Usuario" pode executar apenas GET nas rotas que usam esta dependencia.
+    Perfis "Administrador" e "Professor" podem executar GET, POST, PUT e DELETE.
+    """
+
+    serialized_user = get_authenticated_user(
+        authorization=authorization,
+        x_user_email=x_user_email,
+    )
+
+    if not serialized_user.get("email_validado", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cadastro ainda nao validado.",
+        )
 
     if request.method in WRITE_METHODS and serialized_user.get("perfil") == READ_ONLY_PROFILE:
         raise HTTPException(

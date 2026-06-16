@@ -46,6 +46,10 @@ class UsuarioPublic(UsuarioBase):
 
     id: str
     email_validado: bool = False
+    trocar_senha_primeiro_acesso: bool = False
+    cadastro_aprovado_por_admin: bool = False
+    cadastro_aprovado_por: str | None = None
+    cadastro_aprovado_em: datetime | None = None
     criado_em: datetime | None = None
     atualizado_em: datetime | None = None
 
@@ -82,6 +86,20 @@ class UsuarioRedefinirSenha(BaseModel):
     email: EmailStr
     codigo: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
     nova_senha: str = Field(..., min_length=6, max_length=128)
+
+
+class UsuarioAlterarSenha(BaseModel):
+    """Payload para alterar a propria senha usando a senha atual."""
+
+    senha_atual: str = Field(..., min_length=6, max_length=128)
+    nova_senha: str = Field(..., min_length=6, max_length=128)
+
+
+class UsuarioConfirmacaoCadastroAdministrativo(BaseModel):
+    """Payload para aprovar cadastro criado por administrador."""
+
+    email: EmailStr
+    codigo: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
 class LoginResponse(BaseModel):
